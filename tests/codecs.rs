@@ -9,6 +9,13 @@ use zarrs::metadata::v3::MetadataV3;
 
 use zarr_raster_codecs as _;
 
+/// Whether this build has every codec `json` names: JPEG needs the
+/// `async-tiff` feature, LERC the `lerc` feature.
+fn enabled(json: &str) -> bool {
+    (cfg!(feature = "async-tiff") || !json.contains("imagecodecs_jpeg"))
+        && (cfg!(feature = "lerc") || !json.contains("imagecodecs_lerc"))
+}
+
 fn chain(json: &str) -> CodecChain {
     let metadata: Vec<MetadataV3> = serde_json::from_str(json).unwrap();
     CodecChain::from_metadata(&metadata).unwrap()
@@ -39,7 +46,10 @@ fn metadata_round_trips() {
         r#"[{"name":"imagecodecs_lerc","configuration":{"compression":"zstd","level":0.0}}]"#,
         r#"[{"name":"imagecodecs_jpeg"}]"#,
         r#"[{"name":"imagecodecs_lerc"}]"#,
-    ] {
+    ]
+    .into_iter()
+    .filter(|json| enabled(json))
+    {
         let written =
             serde_json::to_value(chain(json).create_metadatas(&Default::default())).unwrap();
         let mut read: serde_json::Value = serde_json::from_str(json).unwrap();
@@ -78,7 +88,10 @@ fn bad_configurations_are_rejected() {
         r#"[{"name":"imagecodecs_jpeg","configuration":{"colorspace_jpeg":"LAB"}}]"#,
         r#"[{"name":"imagecodecs_jpeg","configuration":{"colorspace_jpeg":"YCbCr","colorspace_data":"YCbCr"}}]"#,
         r#"[{"name":"bytes"},{"name":"imagecodecs_lzw","configuration":{"level":1}}]"#,
-    ] {
+    ]
+    .into_iter()
+    .filter(|json| enabled(json))
+    {
         let metadata: Vec<MetadataV3> = serde_json::from_str(json).unwrap();
         assert!(
             CodecChain::from_metadata(&metadata).is_err(),
@@ -98,7 +111,7 @@ fn unsupported_data_types_are_errors() {
     let floatpred = r#"[{"name":"imagecodecs_floatpred"}]"#;
     assert!(decode(floatpred, &[0; 4], &[4], data_type::uint8()).is_err());
     let jpeg = r#"[{"name":"imagecodecs_jpeg"}]"#;
-    assert!(decode(jpeg, &[0; 4], &[2, 2], data_type::uint16()).is_err());
+    assert!(!enabled(jpeg) || decode(jpeg, &[0; 4], &[2, 2], data_type::uint16()).is_err());
 }
 
 #[test]
@@ -131,7 +144,7 @@ fn corrupt_chunks_are_errors_not_panics() {
             data_type::float32(),
         ),
     ];
-    for (json, shape, data_type) in cases {
+    for (json, shape, data_type) in cases.iter().filter(|(json, _, _)| enabled(json)) {
         for bytes in [&garbage[..], &garbage[..1], &[][..]] {
             assert!(
                 decode(json, bytes, shape, data_type.clone()).is_err(),

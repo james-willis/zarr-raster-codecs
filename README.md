@@ -19,6 +19,17 @@ for zarr-python with imagecodecs decodes here, and the reverse.
 Deflate (`numcodecs.zlib`), zstd and uncompressed (`bytes`) tiles need no codec
 from here: zarrs has them.
 
+## Features
+
+| Feature | Default | Enables |
+| --- | --- | --- |
+| `async-tiff` | yes | `imagecodecs_jpeg` (and the decoders `lerc` builds on) |
+| `lerc` | yes | `imagecodecs_lerc`; builds Esri's C++ LERC library |
+
+The predictors and LZW need neither. async-tiff 0.4 depends on `zstd` 0.14,
+so with both features off the crate also links into a build pinned to
+`zstd` 0.13 (DataFusion 55 and arrow 59, for example).
+
 ## Use
 
 Link the crate; its codecs register with zarrs at link time.

@@ -48,9 +48,20 @@ fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
+/// The manifest's fixtures whose codecs this build has.
 fn fixtures() -> Vec<Fixture> {
     let manifest = std::fs::read(fixtures_dir().join("manifest.json")).unwrap();
-    serde_json::from_slice(&manifest).unwrap()
+    let all: Vec<Fixture> = serde_json::from_slice(&manifest).unwrap();
+    all.into_iter()
+        .filter(|f| enabled(&serde_json::to_string(&f.codecs).unwrap()))
+        .collect()
+}
+
+/// Whether this build has every codec `json` names: JPEG needs the
+/// `async-tiff` feature, LERC the `lerc` feature.
+fn enabled(json: &str) -> bool {
+    (cfg!(feature = "async-tiff") || !json.contains("imagecodecs_jpeg"))
+        && (cfg!(feature = "lerc") || !json.contains("imagecodecs_lerc"))
 }
 
 fn zarr_data_type(name: &str) -> DataType {
@@ -118,8 +129,9 @@ fn compare_tile(
 #[test]
 fn decode_matches_gdal() {
     let fixtures = fixtures();
+    let all_codecs = cfg!(feature = "async-tiff") && cfg!(feature = "lerc");
     assert!(
-        fixtures.len() >= 91,
+        fixtures.len() >= if all_codecs { 91 } else { 60 },
         "manifest lists {} fixtures",
         fixtures.len()
     );
