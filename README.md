@@ -51,8 +51,9 @@ let chain = CodecChain::from_metadata(&codecs)?;
   with `axis: -1`.
 - Tiles are always full size, padding included. The last strip of a striped
   TIFF holds only the rows left, so its chunk is shorter.
-- JPEG chunks are uint8 `[y, x]` or `[y, x, 3]`, and the JPEG frame must be
-  the chunk's size. Set `tables` to the TIFF JPEGTables bytes (base64) and
+- JPEG chunks are uint8 `[y, x]` or `[y, x, 3]`, optionally with length-1
+  axes added (`[1, y, x, 3]` in a `[time, y, x, c]` array chunked by 1), and
+  the JPEG frame must be the chunk's size. Set `tables` to the TIFF JPEGTables bytes (base64) and
   `colorspace_jpeg` from Photometric: `"YCbCr"`, `"RGB"` or `"GRAYSCALE"`.
   For YCbCr, also set `colorspace_data: "RGB"` to get RGB pixels: as in
   imagecodecs, `colorspace_data` defaults to `colorspace_jpeg`, so without it

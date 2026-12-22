@@ -165,6 +165,47 @@
   "tolerance": 0
  },
  {
+  "name": "jpeg_gray_leading_axis",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "GRAYSCALE"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   1,
+   16,
+   16,
+   1
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_ycbcr_to_rgb_leading_axis",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "YCbCr",
+     "colorspace_data": "RGB"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   1,
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
   "name": "jpeg_wrong_shape",
   "codecs": [
    {
@@ -176,6 +217,23 @@
   "shape": [
    8,
    32
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "jpeg_wrong_shape_leading_axis",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {}
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   3,
+   16,
+   16
   ],
   "error": true,
   "tolerance": 0

@@ -242,7 +242,14 @@ def chunk_cases() -> list:
     cmyk = imagecodecs.jpeg_encode(np.dstack([rgb, gray]), level=95, colorspace="CMYK", outcolorspace="CMYK")
     case("jpeg_cmyk", cmyk, jpeg({}), "uint8", [16, 16, 4])
     case("jpeg_gray_config_rgb_stream", jfif, jpeg({"colorspace_jpeg": "GRAYSCALE"}), "uint8", [16, 16])
+    # Length-1 axes, as in a [band, y, x] or [time, y, x, c] array chunked by 1.
+    case("jpeg_gray_leading_axis", grey, jpeg({"colorspace_jpeg": "GRAYSCALE"}), "uint8", [1, 16, 16, 1],
+         imagecodecs.jpeg_decode(grey), JPEG_TOLERANCE)
+    case("jpeg_ycbcr_to_rgb_leading_axis", jfif, jpeg({"colorspace_jpeg": "YCbCr", "colorspace_data": "RGB"}),
+         "uint8", [1, 16, 16, 3], imagecodecs.jpeg_decode(jfif, colorspace="YCBCR", outcolorspace="RGB"),
+         JPEG_TOLERANCE)
     case("jpeg_wrong_shape", grey, jpeg({}), "uint8", [8, 32])
+    case("jpeg_wrong_shape_leading_axis", jfif, jpeg({}), "uint8", [3, 16, 16])
     case("jpeg_too_small_chunk", jfif, jpeg({}), "uint8", [4, 4, 3])
 
     # LZW that inflates far past the chunk.

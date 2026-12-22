@@ -39,7 +39,7 @@ fn zarr_data_type(name: &str) -> DataType {
 fn chunks_decode_as_imagecodecs_does() {
     let cases: Vec<Case> =
         serde_json::from_slice(&std::fs::read(fixtures_dir().join("cases.json")).unwrap()).unwrap();
-    assert!(cases.len() >= 17, "cases.json lists {} cases", cases.len());
+    assert!(cases.len() >= 20, "cases.json lists {} cases", cases.len());
     for case in cases {
         let json = serde_json::to_string(&case.codecs).unwrap();
         if !cfg!(feature = "lerc") && json.contains("imagecodecs_lerc") {

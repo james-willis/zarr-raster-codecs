@@ -72,7 +72,8 @@ struct EncoderSettings {
     fancyupsampling: Option<serde_json::Value>,
 }
 
-/// A JPEG tile decoded to `[y, x]` or `[y, x, components]` uint8.
+/// A JPEG tile decoded to `[y, x]` or `[y, x, components]` uint8, with any
+/// number of length-1 axes added.
 #[derive(Clone, Debug)]
 pub struct JpegCodec {
     configuration: JpegConfiguration,
@@ -337,13 +338,14 @@ impl ArrayToBytesCodecTraits for JpegCodec {
                 u64::from(info.width),
                 components as u64,
             ];
+            // The chunk is the frame's [y, x, components], with any number
+            // of length-1 axes added (a band or time axis chunked by 1, or
+            // no component axis for grey). Those axes don't change the
+            // pixel order, so drop them on both sides and compare.
+            let squeeze =
+                |dims: &[u64]| dims.iter().copied().filter(|&d| d != 1).collect::<Vec<_>>();
             let dims: Vec<u64> = shape.iter().map(|d| d.get()).collect();
-            let fits = match dims.as_slice() {
-                [y, x] => components == 1 && [*y, *x] == frame[..2],
-                [y, x, c] => [*y, *x, *c] == frame,
-                _ => false,
-            };
-            if !fits {
+            if squeeze(&dims) != squeeze(&frame) {
                 return Err(CodecError::Other(format!(
                     "imagecodecs_jpeg: a {}x{}x{components} stream does not fit chunk shape {dims:?}",
                     info.height, info.width
