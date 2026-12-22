@@ -1,0 +1,355 @@
+[
+ {
+  "name": "jpeg_jfif_default",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {}
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_ycbcr_raw",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "YCbCr"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_ycbcr_to_ycbcr",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "YCbCr",
+     "colorspace_data": "YCbCr"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_ycbcr_to_rgb",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "YCbCr",
+     "colorspace_data": "RGB"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_adobe_rgb_default",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {}
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_adobe_rgb_data_rgb",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_data": "RGB"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_gray",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "GRAYSCALE"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_cmyk",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {}
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16,
+   4
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "jpeg_gray_config_rgb_stream",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "GRAYSCALE"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16,
+   16
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "jpeg_gray_leading_axis",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "GRAYSCALE"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   1,
+   16,
+   16,
+   1
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_ycbcr_to_rgb_leading_axis",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {
+     "colorspace_jpeg": "YCbCr",
+     "colorspace_data": "RGB"
+    }
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   1,
+   16,
+   16,
+   3
+  ],
+  "error": false,
+  "tolerance": 2
+ },
+ {
+  "name": "jpeg_wrong_shape",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {}
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   8,
+   32
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "jpeg_wrong_shape_leading_axis",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {}
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   3,
+   16,
+   16
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "jpeg_too_small_chunk",
+  "codecs": [
+   {
+    "name": "imagecodecs_jpeg",
+    "configuration": {}
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   4,
+   4,
+   3
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "lzw_overlong",
+  "codecs": [
+   {
+    "name": "bytes",
+    "configuration": {
+     "endian": "little"
+    }
+   },
+   {
+    "name": "imagecodecs_lzw"
+   }
+  ],
+  "data_type": "uint8",
+  "shape": [
+   16
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "lerc_int32",
+  "codecs": [
+   {
+    "name": "imagecodecs_lerc"
+   }
+  ],
+  "data_type": "int32",
+  "shape": [
+   16,
+   16
+  ],
+  "error": false,
+  "tolerance": 0
+ },
+ {
+  "name": "lerc_int32_as_float32",
+  "codecs": [
+   {
+    "name": "imagecodecs_lerc"
+   }
+  ],
+  "data_type": "float32",
+  "shape": [
+   16,
+   16
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "lerc_int32_as_int16",
+  "codecs": [
+   {
+    "name": "imagecodecs_lerc"
+   }
+  ],
+  "data_type": "int16",
+  "shape": [
+   16,
+   32
+  ],
+  "error": true,
+  "tolerance": 0
+ },
+ {
+  "name": "lerc_bands_planar",
+  "codecs": [
+   {
+    "name": "imagecodecs_lerc"
+   }
+  ],
+  "data_type": "float32",
+  "shape": [
+   3,
+   16,
+   16
+  ],
+  "error": false,
+  "tolerance": 0
+ },
+ {
+  "name": "lerc_bands_as_interleaved",
+  "codecs": [
+   {
+    "name": "imagecodecs_lerc"
+   }
+  ],
+  "data_type": "float32",
+  "shape": [
+   16,
+   16,
+   3
+  ],
+  "error": true,
+  "tolerance": 0
+ }
+]

@@ -1,0 +1,32 @@
+[package]
+name = "zarr-raster-codecs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+description = "Zarr v3 codecs for zarrs that decode raster tiles (TIFF predictors, JPEG with shared tables, LZW, LERC), compatible with imagecodecs' codec names."
+publish = false
+
+[dependencies]
+base64 = "0.22"
+bytemuck = { version = "1", optional = true }
+flate2 = { version = "1", optional = true }
+inventory = "0.3"
+jpeg-decoder = { version = "0.3", default-features = false }
+lerc = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+weezl = "0.2"
+zarrs = { version = "0.23", default-features = false }
+zarrs_plugin = "0.4"
+# Either major line: zstd 0.13 and 0.14 can't share a build (zstd-sys).
+zstd = { version = ">=0.13, <0.15", default-features = false, optional = true }
+
+[features]
+default = ["lerc"]
+# LERC builds Esri's C++ library (needs a C++ compiler).
+lerc = ["dep:lerc", "dep:bytemuck", "dep:flate2", "dep:zstd"]
+
+[dev-dependencies]
+zarrs = { version = "0.23", default-features = false, features = ["zlib"] }
+flate2 = "1"
