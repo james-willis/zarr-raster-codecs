@@ -1,15 +1,20 @@
 //! Shared plumbing for codecs that call one of async-tiff's tile decoders.
 
+#[cfg(feature = "async-tiff")]
 use std::num::NonZeroU64;
 
+#[cfg(feature = "async-tiff")]
 use async_tiff::decoder::Decoder;
+#[cfg(feature = "async-tiff")]
 use async_tiff::tags::PhotometricInterpretation;
+#[cfg(feature = "async-tiff")]
 use bytes::Bytes;
 use zarrs::array::codec::api::{
     CodecError, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
 };
 
 /// The arguments of [`Decoder::decode_tile`] other than the bytes.
+#[cfg(feature = "async-tiff")]
 pub(crate) struct TileParameters<'a> {
     pub photometric: PhotometricInterpretation,
     pub jpeg_tables: Option<&'a [u8]>,
@@ -20,6 +25,7 @@ pub(crate) struct TileParameters<'a> {
 ///
 /// async-tiff and the decoders under it may panic on corrupt input, so a
 /// panic becomes an error.
+#[cfg(feature = "async-tiff")]
 pub(crate) fn decode_tile(
     codec: &str,
     decoder: &dyn Decoder,
@@ -49,6 +55,7 @@ pub(crate) fn decode_tile(
     Ok(decoded)
 }
 
+#[cfg(feature = "async-tiff")]
 pub(crate) fn chunk_bytes(shape: &[NonZeroU64], size: usize) -> usize {
     shape.iter().map(|d| d.get() as usize).product::<usize>() * size
 }

@@ -8,9 +8,9 @@ description = "Zarr v3 codecs for zarrs that decode raster tiles (TIFF predictor
 publish = false
 
 [dependencies]
-async-tiff = { version = "0.4", default-features = false }
+async-tiff = { version = "0.4", default-features = false, optional = true }
+bytes = { version = "1", optional = true }
 base64 = "0.22"
-bytes = "1"
 inventory = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,9 +19,11 @@ zarrs = { version = "0.23", default-features = false }
 zarrs_plugin = "0.4"
 
 [features]
-default = ["lerc"]
+default = ["async-tiff", "lerc"]
+# JPEG and LERC decode through async-tiff, which needs zstd 0.14 (zstd-sys 2.2).
+async-tiff = ["dep:async-tiff", "dep:bytes"]
 # LERC decoding builds Esri's C++ library (needs a C++ compiler).
-lerc = ["async-tiff/lerc"]
+lerc = ["async-tiff", "async-tiff/lerc"]
 
 [dev-dependencies]
 zarrs = { version = "0.23", default-features = false, features = ["zlib"] }

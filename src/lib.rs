@@ -24,6 +24,7 @@
 mod config;
 mod delta;
 mod floatpred;
+#[cfg(feature = "async-tiff")]
 mod jpeg;
 #[cfg(feature = "lerc")]
 mod lerc;
@@ -34,6 +35,7 @@ mod tiff_decode;
 pub use config::PredictorConfiguration;
 pub use delta::DeltaCodec;
 pub use floatpred::FloatPredCodec;
+#[cfg(feature = "async-tiff")]
 pub use jpeg::{JpegCodec, JpegConfiguration};
 #[cfg(feature = "lerc")]
 pub use lerc::{LercCodec, LercConfiguration};
