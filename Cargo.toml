@@ -1,0 +1,28 @@
+[package]
+name = "zarr-raster-codecs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+description = "Zarr v3 codecs for zarrs that decode raster tiles (TIFF predictors, JPEG with shared tables, LZW, LERC), compatible with imagecodecs' codec names."
+publish = false
+
+[dependencies]
+async-tiff = { version = "0.4", default-features = false }
+base64 = "0.22"
+bytes = "1"
+inventory = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+weezl = "0.2"
+zarrs = { version = "0.23", default-features = false }
+zarrs_plugin = "0.4"
+
+[features]
+default = ["lerc"]
+# LERC decoding builds Esri's C++ library (needs a C++ compiler).
+lerc = ["async-tiff/lerc"]
+
+[dev-dependencies]
+zarrs = { version = "0.23", default-features = false, features = ["zlib"] }
+flate2 = "1"
