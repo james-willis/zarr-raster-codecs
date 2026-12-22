@@ -71,7 +71,8 @@ impl PredictorConfiguration {
                 self.axis
             )));
         }
-        Ok(RowLayout::new(shape, axis as usize))
+        RowLayout::new(shape, axis as usize)
+            .ok_or_else(|| CodecError::Other(format!("chunk shape {shape:?} is too large")))
     }
 }
 

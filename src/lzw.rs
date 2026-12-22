@@ -92,12 +92,47 @@ impl BytesToBytesCodecTraits for LzwCodec {
         _options: &CodecOptions,
     ) -> Result<ArrayBytesRaw<'a>, CodecError> {
         let mut decoder = weezl::decode::Decoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8);
-        let mut decoded = Vec::with_capacity(decoded_representation.size().unwrap_or(0) as usize);
-        let result = decoder.into_vec(&mut decoded).decode(&encoded_value);
-        // GDAL and libtiff may end a strip without an end code; keep what decoded.
-        if let Err(e) = result.status {
-            return Err(CodecError::Other(format!("imagecodecs_lzw: {e}")));
-        }
+        let error = |e| CodecError::Other(format!("imagecodecs_lzw: {e}"));
+        let decoded = match decoded_representation {
+            // Stop one byte past the chunk's size rather than inflating a
+            // hostile stream in full.
+            BytesRepresentation::FixedSize(size) => {
+                let size = usize::try_from(*size).map_err(|_| {
+                    CodecError::Other("imagecodecs_lzw: chunk too large".to_string())
+                })?;
+                let mut out = vec![0u8; size.saturating_add(1)];
+                let (mut read, mut written) = (0, 0);
+                loop {
+                    let r = decoder.decode_bytes(&encoded_value[read..], &mut out[written..]);
+                    read += r.consumed_in;
+                    written += r.consumed_out;
+                    match r.status.map_err(error)? {
+                        // GDAL and libtiff may end a strip without an end
+                        // code; keep what decoded.
+                        weezl::LzwStatus::Done | weezl::LzwStatus::NoProgress => break,
+                        weezl::LzwStatus::Ok if written == out.len() => break,
+                        weezl::LzwStatus::Ok => {}
+                    }
+                }
+                if written > size {
+                    return Err(CodecError::Other(format!(
+                        "imagecodecs_lzw: the stream decodes to more than the chunk's {size} bytes"
+                    )));
+                }
+                out.truncate(written);
+                out
+            }
+            _ => {
+                let mut out = Vec::new();
+                // GDAL and libtiff may end a strip without an end code; keep what decoded.
+                decoder
+                    .into_vec(&mut out)
+                    .decode(&encoded_value)
+                    .status
+                    .map_err(error)?;
+                out
+            }
+        };
         Ok(decoded.into())
     }
 }

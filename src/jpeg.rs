@@ -1,13 +1,16 @@
 //! `imagecodecs_jpeg`: baseline JPEG tiles, including TIFF's shared
-//! JPEGTables, array to bytes, decode only. Decoding is async-tiff's
-//! `JPEGDecoder`.
+//! JPEGTables, array to bytes, decode only. Decoding is `jpeg-decoder`.
+//!
+//! Colour spaces follow imagecodecs: `colorspace_jpeg` is the colour space
+//! of the compressed data and `colorspace_data` the one wanted out, which
+//! defaults to `colorspace_jpeg` (no conversion). With neither set, the
+//! stream's own markers decide, as libjpeg does.
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use async_tiff::decoder::JPEGDecoder;
-use async_tiff::tags::PhotometricInterpretation;
 use base64::Engine;
+use jpeg_decoder::{ColorTransform, PixelFormat};
 use serde::{Deserialize, Serialize};
 use zarrs::array::codec::api::{
     ArrayBytes, ArrayBytesRaw, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation,
@@ -20,13 +23,13 @@ use zarrs::metadata::Configuration;
 use zarrs::plugin::{PluginCreateError, ZarrVersion};
 
 use crate::tiff_decode::{
-    chunk_bytes, decode_only, decode_tile, no_partial_decode, no_partial_encode, one_thread,
-    TileParameters,
+    chunk_bytes, decode_only, guarded, no_partial_decode, no_partial_encode, one_thread,
 };
 
 /// The configuration imagecodecs writes for `imagecodecs_jpeg`.
 ///
-/// Decoding reads `tables`, `header` and `colorspace_jpeg`; the encoder
+/// Decoding reads `tables`, `header`, `colorspace_jpeg` and
+/// `colorspace_data`; the encoder
 /// settings are accepted and kept so the metadata round-trips.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,7 +43,7 @@ pub struct JpegConfiguration {
     /// Colour space of the compressed data: a libjpeg name or `J_COLOR_SPACE` number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colorspace_jpeg: Option<serde_json::Value>,
-    /// Colour space wanted after decoding.
+    /// Colour space wanted after decoding; defaults to `colorspace_jpeg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colorspace_data: Option<serde_json::Value>,
     #[serde(flatten)]
@@ -75,7 +78,21 @@ pub struct JpegCodec {
     configuration: JpegConfiguration,
     tables: Option<Vec<u8>>,
     header: Option<Vec<u8>>,
-    colorspace: Option<ColorSpace>,
+    output: Output,
+}
+
+/// What a decode does with the stream's components.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Output {
+    /// Whatever the stream's markers say, as libjpeg does: one component is
+    /// grey, three are YCbCr (converted to RGB) unless an Adobe or component
+    /// ID marker says RGB. `components` is set when `colorspace_data` asks
+    /// for grey (1) or RGB (3).
+    Markers { components: Option<usize> },
+    /// The components as stored, `components` of them.
+    Raw { components: usize },
+    /// Three YCbCr components converted to RGB.
+    YCbCrToRgb,
 }
 
 /// libjpeg's `J_COLOR_SPACE`, the values imagecodecs accepts.
@@ -146,43 +163,59 @@ impl JpegCodec {
             ));
         }
         let header = base64_field("header", &configuration.header)?;
-        let colorspace = configuration
-            .colorspace_jpeg
-            .as_ref()
-            .map(ColorSpace::parse)
-            .transpose()?;
-        if let Some(data) = configuration.colorspace_data.as_ref() {
-            let data = ColorSpace::parse(data)?;
-            let output = match colorspace {
-                Some(ColorSpace::YCbCr) | None => ColorSpace::Rgb,
-                Some(other) => other,
-            };
-            if data != output && !(data == ColorSpace::Grayscale && colorspace.is_none()) {
-                return Err(PluginCreateError::Other(format!(
-                    "imagecodecs_jpeg: decoding {colorspace:?} to {data:?} is unsupported"
-                )));
-            }
-        }
+        let parse = |v: &Option<serde_json::Value>| v.as_ref().map(ColorSpace::parse).transpose();
+        let jpeg = parse(&configuration.colorspace_jpeg)?;
+        let data = parse(&configuration.colorspace_data)?;
+        let unsupported = || {
+            PluginCreateError::Other(format!(
+                "imagecodecs_jpeg: decoding {jpeg:?} to {data:?} is unsupported"
+            ))
+        };
+        use ColorSpace::{Cmyk, Grayscale, Rgb, YCbCr};
+        let output = match (jpeg, data.or(jpeg)) {
+            // Four-component (CMYK, YCCK) streams: libjpeg and jpeg-decoder
+            // disagree on Adobe's inverted CMYK, so they are not decoded.
+            (Some(Cmyk), _) | (_, Some(Cmyk)) => return Err(unsupported()),
+            (None, None) => Output::Markers { components: None },
+            (None, Some(Rgb)) => Output::Markers {
+                components: Some(3),
+            },
+            (None, Some(Grayscale)) => Output::Markers {
+                components: Some(1),
+            },
+            (None, Some(YCbCr)) => return Err(unsupported()),
+            (Some(YCbCr), Some(Rgb)) => Output::YCbCrToRgb,
+            (Some(j), Some(d)) if j == d => Output::Raw {
+                components: if j == Grayscale { 1 } else { 3 },
+            },
+            _ => return Err(unsupported()),
+        };
         Ok(Self {
             configuration,
             tables,
             header,
-            colorspace,
+            output,
         })
     }
 
-    fn photometric(&self, components: u64) -> PhotometricInterpretation {
-        match self.colorspace {
-            Some(ColorSpace::Rgb) => PhotometricInterpretation::RGB,
-            Some(ColorSpace::YCbCr) => PhotometricInterpretation::YCbCr,
-            Some(ColorSpace::Cmyk) => PhotometricInterpretation::CMYK,
-            Some(ColorSpace::Grayscale) => PhotometricInterpretation::BlackIsZero,
-            // libjpeg's guess for an unmarked stream: three components are
-            // YCbCr, one is grayscale.
-            None if components == 3 => PhotometricInterpretation::YCbCr,
-            None if components == 4 => PhotometricInterpretation::CMYK,
-            None => PhotometricInterpretation::BlackIsZero,
-        }
+    /// The stream the decoder reads: `header` before the chunk (and an EOI
+    /// after), then `tables` spliced in place of the chunk's SOI.
+    fn stream(&self, chunk: &[u8]) -> Result<Vec<u8>, CodecError> {
+        let chunk: std::borrow::Cow<[u8]> = match &self.header {
+            Some(header) => [header.as_slice(), chunk, &[0xFF, 0xD9]].concat().into(),
+            None => chunk.into(),
+        };
+        Ok(match &self.tables {
+            Some(tables) => {
+                if !chunk.starts_with(&[0xFF, 0xD8]) {
+                    return Err(CodecError::Other(
+                        "imagecodecs_jpeg: a chunk with tables must start with SOI".to_string(),
+                    ));
+                }
+                [&tables[..tables.len() - 2], &chunk[2..]].concat()
+            }
+            None => chunk.into_owned(),
+        })
     }
 }
 
@@ -267,35 +300,72 @@ impl ArrayToBytesCodecTraits for JpegCodec {
         _options: &CodecOptions,
     ) -> Result<ArrayBytes<'a>, CodecError> {
         check_uint8(data_type)?;
-        let components = match shape.len() {
-            2 => 1,
-            3 => shape[2].get(),
-            n => {
+        let expected = chunk_bytes("imagecodecs_jpeg", shape, 1)?;
+        let stream = self.stream(&bytes)?;
+        let decoded = guarded("imagecodecs_jpeg", || {
+            let error =
+                |e: jpeg_decoder::Error| CodecError::Other(format!("imagecodecs_jpeg: {e}"));
+            let mut decoder = jpeg_decoder::Decoder::new(stream.as_slice());
+            decoder.read_info().map_err(error)?;
+            let info = decoder.info().ok_or_else(|| {
+                CodecError::Other("imagecodecs_jpeg: no frame header".to_string())
+            })?;
+            let components = match info.pixel_format {
+                PixelFormat::L8 => 1,
+                PixelFormat::RGB24 => 3,
+                PixelFormat::CMYK32 | PixelFormat::L16 => {
+                    return Err(CodecError::Other(format!(
+                        "imagecodecs_jpeg: {:?} streams are not supported",
+                        info.pixel_format
+                    )))
+                }
+            };
+            // Check the frame against the chunk before decoding anything.
+            let want = match self.output {
+                Output::Markers { components } => components,
+                Output::Raw { components } => Some(components),
+                Output::YCbCrToRgb => Some(3),
+            };
+            if want.is_some_and(|w| w != components) {
                 return Err(CodecError::Other(format!(
-                "imagecodecs_jpeg decodes [y, x] or [y, x, components] chunks, not {n} dimensions"
-            )))
+                    "imagecodecs_jpeg: the configured colour space needs {} components, the stream has {components}",
+                    want.unwrap_or(0)
+                )));
             }
-        };
-        let bytes = match &self.header {
-            Some(header) => [header.as_slice(), &bytes, &[0xFF, 0xD9]].concat(),
-            None => bytes.into_owned(),
-        };
-        if self.tables.is_some() && bytes.len() < 2 {
-            return Err(CodecError::Other(
-                "imagecodecs_jpeg: a chunk with tables must start with SOI".to_string(),
-            ));
+            let frame = [
+                u64::from(info.height),
+                u64::from(info.width),
+                components as u64,
+            ];
+            let dims: Vec<u64> = shape.iter().map(|d| d.get()).collect();
+            let fits = match dims.as_slice() {
+                [y, x] => components == 1 && [*y, *x] == frame[..2],
+                [y, x, c] => [*y, *x, *c] == frame,
+                _ => false,
+            };
+            if !fits {
+                return Err(CodecError::Other(format!(
+                    "imagecodecs_jpeg: a {}x{}x{components} stream does not fit chunk shape {dims:?}",
+                    info.height, info.width
+                )));
+            }
+            match self.output {
+                Output::Markers { .. } => {}
+                // jpeg-decoder's `None` writes three components band by
+                // band; `RGB` interleaves them without converting.
+                Output::Raw { components: 3 } => decoder.set_color_transform(ColorTransform::RGB),
+                Output::Raw { .. } => decoder.set_color_transform(ColorTransform::None),
+                Output::YCbCrToRgb => decoder.set_color_transform(ColorTransform::YCbCr),
+            }
+            decoder.set_max_decoding_buffer_size(expected);
+            decoder.decode().map_err(error)
+        })?;
+        if decoded.len() != expected {
+            return Err(CodecError::Other(format!(
+                "imagecodecs_jpeg decoded {} bytes, but the chunk holds {expected}",
+                decoded.len()
+            )));
         }
-        let decoded = decode_tile(
-            "imagecodecs_jpeg",
-            &JPEGDecoder,
-            bytes,
-            TileParameters {
-                photometric: self.photometric(components),
-                jpeg_tables: self.tables.as_deref(),
-                lerc_parameters: None,
-            },
-            chunk_bytes(shape, 1),
-        )?;
         Ok(ArrayBytes::from(decoded))
     }
 }

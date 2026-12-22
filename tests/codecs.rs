@@ -9,11 +9,10 @@ use zarrs::metadata::v3::MetadataV3;
 
 use zarr_raster_codecs as _;
 
-/// Whether this build has every codec `json` names: JPEG needs the
-/// `async-tiff` feature, LERC the `lerc` feature.
+/// Whether this build has every codec `json` names: LERC needs the `lerc`
+/// feature.
 fn enabled(json: &str) -> bool {
-    (cfg!(feature = "async-tiff") || !json.contains("imagecodecs_jpeg"))
-        && (cfg!(feature = "lerc") || !json.contains("imagecodecs_lerc"))
+    cfg!(feature = "lerc") || !json.contains("imagecodecs_lerc")
 }
 
 fn chain(json: &str) -> CodecChain {
@@ -86,7 +85,11 @@ fn bad_configurations_are_rejected() {
         r#"[{"name":"imagecodecs_delta","configuration":{"axis":-1,"other":1}},{"name":"bytes"}]"#,
         r#"[{"name":"imagecodecs_jpeg","configuration":{"tables":"not base64!"}}]"#,
         r#"[{"name":"imagecodecs_jpeg","configuration":{"colorspace_jpeg":"LAB"}}]"#,
-        r#"[{"name":"imagecodecs_jpeg","configuration":{"colorspace_jpeg":"YCbCr","colorspace_data":"YCbCr"}}]"#,
+        r#"[{"name":"imagecodecs_jpeg","configuration":{"colorspace_jpeg":"RGB","colorspace_data":"YCbCr"}}]"#,
+        r#"[{"name":"imagecodecs_jpeg","configuration":{"colorspace_data":"YCbCr"}}]"#,
+        r#"[{"name":"imagecodecs_jpeg","configuration":{"colorspace_jpeg":"CMYK"}}]"#,
+        r#"[{"name":"imagecodecs_jpeg","configuration":{"quality":90}}]"#,
+        r#"[{"name":"imagecodecs_lerc","configuration":{"quality":90}}]"#,
         r#"[{"name":"bytes"},{"name":"imagecodecs_lzw","configuration":{"level":1}}]"#,
     ]
     .into_iter()

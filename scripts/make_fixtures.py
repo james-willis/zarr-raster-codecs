@@ -2,12 +2,17 @@
 
 Run from the repository root (needs GDAL's command-line tools on PATH):
 
-    uv run --with numpy --with tifffile python -I scripts/make_fixtures.py
+    uv run --with numpy --with tifffile --with imagecodecs==2026.11.11 python -I scripts/make_fixtures.py
 
 For each TIFF it writes `<name>.tif`, `<name>.expected` (GDAL's decoded
 pixels, pixel-interleaved, native little-endian) and an entry in
 `manifest.json` with each tile's byte range, chunk shape and the Zarr codec
-list that should decode it. tifffile is used only to read tile offsets.
+list that should decode it. JPEG tiles are also decoded with imagecodecs
+using that codec list, and must agree with GDAL.
+
+`cases.json` lists single chunks (`case_<name>.bin`) made with imagecodecs:
+codec lists and streams where this crate must match imagecodecs' decode
+(`case_<name>.expected`), or must return an error.
 """
 
 import base64
@@ -15,15 +20,17 @@ import json
 import pathlib
 import subprocess
 import sys
+import zlib
 
+import imagecodecs
 import numpy as np
 import tifffile
 
 OUT = pathlib.Path("tests/fixtures")
 HEIGHT, WIDTH, TILE, ROWS_PER_STRIP = 20, 37, 16, 6
-# libjpeg-turbo (GDAL) and jpeg-decoder (async-tiff) differ slightly in IDCT
+# libjpeg-turbo (GDAL, imagecodecs) and jpeg-decoder differ slightly in IDCT
 # and chroma upsampling.
-JPEG_TOLERANCE = 8
+JPEG_TOLERANCE = 2
 
 ZARR_TYPES = {
     "uint8": "uint8", "uint16": "uint16", "int32": "int32", "int64": "int64",
@@ -35,7 +42,7 @@ ENVI_TYPES = {"uint8": 1, "int32": 3, "float32": 4, "float64": 5, "uint16": 12, 
 def source(dtype: str, bands: int, smooth: bool = False) -> pathlib.Path:
     """Pixels as a band-sequential ENVI file GDAL can read: random, or a
     smooth gradient for lossy JPEG."""
-    rng = np.random.default_rng(abs(hash((dtype, bands))) % 2**32)
+    rng = np.random.default_rng(zlib.crc32(f"{dtype}-{bands}".encode()))
     shape = (bands, HEIGHT, WIDTH)
     if smooth:
         b, y, x = np.mgrid[0:bands, 0:HEIGHT, 0:WIDTH]
@@ -71,6 +78,10 @@ def codecs(page, byteorder: str) -> list:
     if compression == 7:
         photometric = {1: "GRAYSCALE", 2: "RGB", 6: "YCbCr"}[tags["PhotometricInterpretation"].value]
         configuration = {"colorspace_jpeg": photometric}
+        if photometric == "YCbCr":
+            # TIFF readers want RGB; without colorspace_data imagecodecs
+            # would return the YCbCr components as stored.
+            configuration["colorspace_data"] = "RGB"
         if "JPEGTables" in tags:
             configuration["tables"] = base64.b64encode(tags["JPEGTables"].value).decode()
         return [{"name": "imagecodecs_jpeg", "configuration": configuration}]
@@ -118,7 +129,30 @@ def fixture(dtype: str, bands: int, predictor: int, interleave: str, endian: str
     expected.write_bytes(plain.read_bytes()[offset:offset + length])
     plain.unlink()
 
-    return describe(name, tif, dtype, bands, tiled, tolerance)
+    entry = describe(name, tif, dtype, bands, tiled, tolerance)
+    if compress == "JPEG":
+        check_jpeg_with_imagecodecs(entry, tif, expected)
+    return entry
+
+
+def check_jpeg_with_imagecodecs(entry, tif, expected):
+    """imagecodecs, given the manifest's own codec configuration, decodes
+    every tile to GDAL's pixels (within the JPEG tolerance)."""
+    configuration = entry["codecs"][0]["configuration"]
+    tables = base64.b64decode(configuration["tables"]) if "tables" in configuration else None
+    data = tif.read_bytes()
+    want = np.frombuffer(expected.read_bytes(), np.uint8).reshape(HEIGHT, WIDTH, entry["bands"])
+    for tile in entry["tiles"]:
+        got = imagecodecs.jpeg_decode(
+            data[tile["offset"]:tile["offset"] + tile["length"]], tables=tables,
+            colorspace=configuration.get("colorspace_jpeg"),
+            outcolorspace=configuration.get("colorspace_data"))
+        got = got.reshape(tile["shape"][0], tile["shape"][1], -1)
+        y, x = tile["y"], tile["x"]
+        h, w = min(got.shape[0], HEIGHT - y), min(got.shape[1], WIDTH - x)
+        ref = want[y:y + h, x:x + w, tile["band"]:tile["band"] + got.shape[2]]
+        worst = np.abs(got[:h, :w].astype(int) - ref.astype(int)).max()
+        assert worst <= JPEG_TOLERANCE, f"{entry['name']}: imagecodecs differs from GDAL by {worst}"
 
 
 def describe(name: str, tif: pathlib.Path, dtype: str, bands: int, tiled: bool, tolerance: int):
@@ -166,6 +200,69 @@ def lerc_fixture(dtype: str, bands: int, planar: bool, wrapper):
     return describe(name, tif, dtype, bands, tiled=True, tolerance=0)
 
 
+def chunk_cases() -> list:
+    """Single chunks where this crate must decode as imagecodecs does, or fail."""
+    rng = np.random.default_rng(7)
+    y, x = np.mgrid[0:16, 0:16]
+    rgb = np.stack([(x * 9 + y * 4) % 256, (x * 3 + y * 11) % 256, (x * y) % 256], -1).astype(np.uint8)
+    gray = rgb[..., 0].copy()
+    cases = []
+
+    def case(name, chunk, codecs, data_type, shape, expected=None, tolerance=0):
+        (OUT / f"case_{name}.bin").write_bytes(chunk)
+        if expected is not None:
+            (OUT / f"case_{name}.expected").write_bytes(np.ascontiguousarray(expected).tobytes())
+        cases.append({"name": name, "codecs": codecs, "data_type": data_type, "shape": shape,
+                      "error": expected is None, "tolerance": tolerance})
+
+    jpeg = lambda cfg: [{"name": "imagecodecs_jpeg", "configuration": cfg}]
+    # A JFIF YCbCr stream: no configuration converts to RGB; colorspace_jpeg
+    # YCbCr alone (or with colorspace_data YCbCr) returns the stored YCbCr.
+    jfif = imagecodecs.jpeg_encode(rgb, level=95)
+    case("jpeg_jfif_default", jfif, jpeg({}), "uint8", [16, 16, 3],
+         imagecodecs.jpeg_decode(jfif), JPEG_TOLERANCE)
+    case("jpeg_ycbcr_raw", jfif, jpeg({"colorspace_jpeg": "YCbCr"}), "uint8", [16, 16, 3],
+         imagecodecs.jpeg_decode(jfif, colorspace="YCBCR"), JPEG_TOLERANCE)
+    case("jpeg_ycbcr_to_ycbcr", jfif, jpeg({"colorspace_jpeg": "YCbCr", "colorspace_data": "YCbCr"}),
+         "uint8", [16, 16, 3], imagecodecs.jpeg_decode(jfif, colorspace="YCBCR", outcolorspace="YCBCR"),
+         JPEG_TOLERANCE)
+    case("jpeg_ycbcr_to_rgb", jfif, jpeg({"colorspace_jpeg": "YCbCr", "colorspace_data": "RGB"}),
+         "uint8", [16, 16, 3], imagecodecs.jpeg_decode(jfif, colorspace="YCBCR", outcolorspace="RGB"),
+         JPEG_TOLERANCE)
+    # An Adobe-marked RGB stream: the markers say RGB, so nothing converts.
+    adobe = imagecodecs.jpeg_encode(rgb, level=95, colorspace="RGB", outcolorspace="RGB")
+    for name, cfg in [("default", {}), ("data_rgb", {"colorspace_data": "RGB"})]:
+        case(f"jpeg_adobe_rgb_{name}", adobe, jpeg(cfg), "uint8", [16, 16, 3],
+             imagecodecs.jpeg_decode(adobe), JPEG_TOLERANCE)
+    grey = imagecodecs.jpeg_encode(gray, level=95)
+    case("jpeg_gray", grey, jpeg({"colorspace_jpeg": "GRAYSCALE"}), "uint8", [16, 16],
+         imagecodecs.jpeg_decode(grey), JPEG_TOLERANCE)
+    # Errors: CMYK, a colour space the stream can't have, a frame that is
+    # not the chunk's shape (even with the same byte count).
+    cmyk = imagecodecs.jpeg_encode(np.dstack([rgb, gray]), level=95, colorspace="CMYK", outcolorspace="CMYK")
+    case("jpeg_cmyk", cmyk, jpeg({}), "uint8", [16, 16, 4])
+    case("jpeg_gray_config_rgb_stream", jfif, jpeg({"colorspace_jpeg": "GRAYSCALE"}), "uint8", [16, 16])
+    case("jpeg_wrong_shape", grey, jpeg({}), "uint8", [8, 32])
+    case("jpeg_too_small_chunk", jfif, jpeg({}), "uint8", [4, 4, 3])
+
+    # LZW that inflates far past the chunk.
+    case("lzw_overlong", imagecodecs.lzw_encode(bytes(1 << 16)),
+         [{"name": "bytes", "configuration": {"endian": "little"}}, {"name": "imagecodecs_lzw"}],
+         "uint8", [16])
+
+    lerc = [{"name": "imagecodecs_lerc"}]
+    ints = rng.integers(-1000, 1000, (16, 16)).astype(np.int32)
+    blob = imagecodecs.lerc_encode(ints)
+    case("lerc_int32", blob, lerc, "int32", [16, 16], imagecodecs.lerc_decode(blob))
+    case("lerc_int32_as_float32", blob, lerc, "float32", [16, 16])
+    case("lerc_int32_as_int16", blob, lerc, "int16", [16, 32])
+    planar = rng.normal(0, 10, (3, 16, 16)).astype(np.float32)
+    blob = imagecodecs.lerc_encode(planar, planar=True)
+    case("lerc_bands_planar", blob, lerc, "float32", [3, 16, 16], imagecodecs.lerc_decode(blob))
+    case("lerc_bands_as_interleaved", blob, lerc, "float32", [16, 16, 3])
+    return cases
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.iterdir():
@@ -180,6 +277,9 @@ def main() -> None:
                 for endian in ["LITTLE", "BIG"]:
                     for tiled in [True, False]:
                         entries.append(fixture(dtype, bands, predictor, interleave, endian, tiled))
+    # Four-band pixel-interleaved tiles, as NAIP stores them.
+    for dtype, predictor in [("uint8", 1), ("uint8", 2), ("uint16", 2)]:
+        entries.append(fixture(dtype, 4, predictor, "PIXEL", "LITTLE", True))
     # Other compressions: LZW, JPEG with shared tables, lossless LERC.
     for dtype, bands, predictor, interleave in [("uint16", 3, 2, "PIXEL"), ("float32", 3, 3, "BAND"),
                                                ("uint8", 1, 1, "PIXEL")]:
@@ -195,6 +295,7 @@ def main() -> None:
     for path in OUT.glob("src_*"):
         path.unlink()
     (OUT / "manifest.json").write_text(json.dumps(entries, indent=1) + "\n")
+    (OUT / "cases.json").write_text(json.dumps(chunk_cases(), indent=1) + "\n")
     print(f"{len(entries)} fixtures, {sum(p.stat().st_size for p in OUT.iterdir())} bytes", file=sys.stderr)
 
 

@@ -14,8 +14,8 @@
 //! | `imagecodecs_jpeg` | array to bytes, decode only | Compression 7 |
 //! | `imagecodecs_lerc` | array to bytes, decode only (`lerc` feature) | Compression 34887 |
 //!
-//! The predictors are copied from async-tiff; JPEG and LERC call
-//! async-tiff's decoders.
+//! The predictor kernels are adapted from async-tiff. LZW decodes with
+//! `weezl`, JPEG with `jpeg-decoder` and LERC with Esri's library (`lerc`).
 
 // `inventory::submit!` expands to a `target_os = "qnx"` check this rustc
 // does not list.
@@ -24,7 +24,6 @@
 mod config;
 mod delta;
 mod floatpred;
-#[cfg(feature = "async-tiff")]
 mod jpeg;
 #[cfg(feature = "lerc")]
 mod lerc;
@@ -35,7 +34,6 @@ mod tiff_decode;
 pub use config::PredictorConfiguration;
 pub use delta::DeltaCodec;
 pub use floatpred::FloatPredCodec;
-#[cfg(feature = "async-tiff")]
 pub use jpeg::{JpegCodec, JpegConfiguration};
 #[cfg(feature = "lerc")]
 pub use lerc::{LercCodec, LercConfiguration};

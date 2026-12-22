@@ -1,63 +1,33 @@
-//! Shared plumbing for codecs that call one of async-tiff's tile decoders.
+//! Plumbing shared by the decode-only codecs.
 
-#[cfg(feature = "async-tiff")]
 use std::num::NonZeroU64;
 
-#[cfg(feature = "async-tiff")]
-use async_tiff::decoder::Decoder;
-#[cfg(feature = "async-tiff")]
-use async_tiff::tags::PhotometricInterpretation;
-#[cfg(feature = "async-tiff")]
-use bytes::Bytes;
 use zarrs::array::codec::api::{
     CodecError, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
 };
 
-/// The arguments of [`Decoder::decode_tile`] other than the bytes.
-#[cfg(feature = "async-tiff")]
-pub(crate) struct TileParameters<'a> {
-    pub photometric: PhotometricInterpretation,
-    pub jpeg_tables: Option<&'a [u8]>,
-    pub lerc_parameters: Option<&'a [u32]>,
-}
-
-/// Run one async-tiff decoder on a chunk and check the decoded size.
-///
-/// async-tiff and the decoders under it may panic on corrupt input, so a
-/// panic becomes an error.
-#[cfg(feature = "async-tiff")]
-pub(crate) fn decode_tile(
+/// Run a third-party decoder, turning a panic on corrupt input into an error.
+pub(crate) fn guarded<T>(
     codec: &str,
-    decoder: &dyn Decoder,
-    bytes: Vec<u8>,
-    parameters: TileParameters,
-    expected_len: usize,
-) -> Result<Vec<u8>, CodecError> {
-    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        decoder.decode_tile(
-            Bytes::from(bytes),
-            parameters.photometric,
-            parameters.jpeg_tables,
-            // Only async-tiff's WebP decoder reads the sample count and bit depth.
-            1,
-            8,
-            parameters.lerc_parameters,
-        )
-    }))
-    .map_err(|_| CodecError::Other(format!("{codec} panicked decoding a chunk")))?
-    .map_err(|e| CodecError::Other(format!("{codec}: {e}")))?;
-    if decoded.len() != expected_len {
-        return Err(CodecError::Other(format!(
-            "{codec} decoded {} bytes, but the chunk holds {expected_len}",
-            decoded.len()
-        )));
-    }
-    Ok(decoded)
+    decode: impl FnOnce() -> Result<T, CodecError>,
+) -> Result<T, CodecError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
+        .map_err(|_| CodecError::Other(format!("{codec} panicked decoding a chunk")))?
 }
 
-#[cfg(feature = "async-tiff")]
-pub(crate) fn chunk_bytes(shape: &[NonZeroU64], size: usize) -> usize {
-    shape.iter().map(|d| d.get() as usize).product::<usize>() * size
+/// The bytes of a chunk of `shape` with elements of `size` bytes, or an
+/// error if that overflows `usize`.
+pub(crate) fn chunk_bytes(
+    codec: &str,
+    shape: &[NonZeroU64],
+    size: usize,
+) -> Result<usize, CodecError> {
+    shape
+        .iter()
+        .try_fold(size, |n, d| {
+            usize::try_from(d.get()).ok().and_then(|d| n.checked_mul(d))
+        })
+        .ok_or_else(|| CodecError::Other(format!("{codec}: chunk shape {shape:?} is too large")))
 }
 
 pub(crate) fn decode_only(codec: &str) -> CodecError {

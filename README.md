@@ -10,11 +10,11 @@ for zarr-python with imagecodecs decodes here, and the reverse.
 
 | Codec | Type | TIFF tag value | Implementation |
 | --- | --- | --- | --- |
-| `imagecodecs_delta` | array to array | Predictor 2 | copied from async-tiff |
-| `imagecodecs_floatpred` | array to bytes | Predictor 3 | copied from async-tiff |
-| `imagecodecs_lzw` | bytes to bytes, decode only | Compression 5 | `weezl`, as async-tiff calls it |
-| `imagecodecs_jpeg` | array to bytes, decode only | Compression 7, with JPEGTables | async-tiff `JPEGDecoder` |
-| `imagecodecs_lerc` | array to bytes, decode only | Compression 34887, raw, deflate or zstd | async-tiff `LercDecoder` (Esri LERC, `lerc` feature, on by default) |
+| `imagecodecs_delta` | array to array | Predictor 2 | adapted from async-tiff |
+| `imagecodecs_floatpred` | array to bytes | Predictor 3 | adapted from async-tiff |
+| `imagecodecs_lzw` | bytes to bytes, decode only | Compression 5 | `weezl`, with TIFF's early code-size switch |
+| `imagecodecs_jpeg` | array to bytes, decode only | Compression 7, with JPEGTables | `jpeg-decoder` |
+| `imagecodecs_lerc` | array to bytes, decode only | Compression 34887, raw, deflate or zstd | Esri LERC via `lerc` (`lerc` feature, on by default) |
 
 Deflate (`numcodecs.zlib`), zstd and uncompressed (`bytes`) tiles need no codec
 from here: zarrs has them.
@@ -23,12 +23,10 @@ from here: zarrs has them.
 
 | Feature | Default | Enables |
 | --- | --- | --- |
-| `async-tiff` | yes | `imagecodecs_jpeg` (and the decoders `lerc` builds on) |
 | `lerc` | yes | `imagecodecs_lerc`; builds Esri's C++ LERC library |
 
-The predictors and LZW need neither. async-tiff 0.4 depends on `zstd` 0.14,
-so with both features off the crate also links into a build pinned to
-`zstd` 0.13 (DataFusion 55 and arrow 59, for example).
+The crate takes `zstd` 0.13 or 0.14, whichever the rest of the build uses, so
+it links into a build held on 0.13 (DataFusion 55 and arrow 59, for example).
 
 ## Use
 
@@ -53,23 +51,34 @@ let chain = CodecChain::from_metadata(&codecs)?;
   with `axis: -1`.
 - Tiles are always full size, padding included. The last strip of a striped
   TIFF holds only the rows left, so its chunk is shorter.
-- JPEG chunks are uint8 `[y, x]` or `[y, x, 3]`. Set `tables` to the TIFF
-  JPEGTables bytes (base64) and `colorspace_jpeg` from Photometric:
-  `"YCbCr"` (decoded to RGB), `"RGB"` or `"GRAYSCALE"`.
+- JPEG chunks are uint8 `[y, x]` or `[y, x, 3]`, and the JPEG frame must be
+  the chunk's size. Set `tables` to the TIFF JPEGTables bytes (base64) and
+  `colorspace_jpeg` from Photometric: `"YCbCr"`, `"RGB"` or `"GRAYSCALE"`.
+  For YCbCr, also set `colorspace_data: "RGB"` to get RGB pixels: as in
+  imagecodecs, `colorspace_data` defaults to `colorspace_jpeg`, so without it
+  the YCbCr components come back as stored. With neither set, the stream's
+  JFIF, Adobe and component-ID markers decide, as in libjpeg. Four-component
+  (CMYK, YCCK) and 12-bit JPEG are not supported.
 
 ## Tests
 
 `tests/fixtures` holds small TIFFs written by GDAL 3.13 (LERC by tifffile,
 since that GDAL build lacks it) and the reference decode of each.
 `tests/gdal_fixtures.rs` decodes every tile through a zarrs codec chain and
-compares it with the reference: exactly, except JPEG, where async-tiff's
-decoder and libjpeg-turbo differ by up to 2 levels. It also re-encodes the
-predictor tiles and checks them against the file's bytes.
+compares it with the reference: exactly, except JPEG, where jpeg-decoder and
+libjpeg-turbo differ by up to 2 levels. It also re-encodes the predictor tiles
+and checks them against the file's bytes. The fixture script checks that
+imagecodecs decodes the JPEG tiles with the same codec configuration.
+
+`tests/imagecodecs_cases.rs` decodes single chunks made with imagecodecs
+(JPEG colour-space combinations, LERC blobs) and compares them with
+imagecodecs' decode, and checks that mismatched shapes, types and colour
+spaces are errors.
 
 Regenerate the fixtures (needs GDAL on `PATH`):
 
 ```sh
-uv run --with numpy --with tifffile --with imagecodecs python -I scripts/make_fixtures.py
+uv run --with numpy --with tifffile --with imagecodecs==2026.11.11 python -I scripts/make_fixtures.py
 ```
 
 ## Licence

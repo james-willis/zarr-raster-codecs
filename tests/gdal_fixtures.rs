@@ -57,11 +57,10 @@ fn fixtures() -> Vec<Fixture> {
         .collect()
 }
 
-/// Whether this build has every codec `json` names: JPEG needs the
-/// `async-tiff` feature, LERC the `lerc` feature.
+/// Whether this build has every codec `json` names: LERC needs the `lerc`
+/// feature.
 fn enabled(json: &str) -> bool {
-    (cfg!(feature = "async-tiff") || !json.contains("imagecodecs_jpeg"))
-        && (cfg!(feature = "lerc") || !json.contains("imagecodecs_lerc"))
+    cfg!(feature = "lerc") || !json.contains("imagecodecs_lerc")
 }
 
 fn zarr_data_type(name: &str) -> DataType {
@@ -129,7 +128,7 @@ fn compare_tile(
 #[test]
 fn decode_matches_gdal() {
     let fixtures = fixtures();
-    let all_codecs = cfg!(feature = "async-tiff") && cfg!(feature = "lerc");
+    let all_codecs = cfg!(feature = "lerc");
     assert!(
         fixtures.len() >= if all_codecs { 91 } else { 60 },
         "manifest lists {} fixtures",

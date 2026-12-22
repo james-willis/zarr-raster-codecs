@@ -107,8 +107,11 @@ impl ArrayToBytesCodecTraits for FloatPredCodec {
         _fill_value: &FillValue,
     ) -> Result<BytesRepresentation, CodecError> {
         let size = element_size(data_type, SIZES, "imagecodecs_floatpred")?;
-        let elements: u64 = shape.iter().map(|d| d.get()).product();
-        Ok(BytesRepresentation::FixedSize(elements * size as u64))
+        let bytes = shape
+            .iter()
+            .try_fold(size as u64, |n, d| n.checked_mul(d.get()))
+            .ok_or_else(|| CodecError::Other(format!("chunk shape {shape:?} is too large")))?;
+        Ok(BytesRepresentation::FixedSize(bytes))
     }
 
     fn encode<'a>(

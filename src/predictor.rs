@@ -24,14 +24,25 @@ pub struct RowLayout {
 }
 
 impl RowLayout {
-    /// The layout of a chunk of `shape` differenced along `axis` (already normalised).
-    pub fn new(shape: &[u64], axis: usize) -> Self {
-        let product = |dims: &[u64]| dims.iter().map(|&d| d as usize).product::<usize>();
-        Self {
-            rows: product(&shape[..axis]),
-            x: shape[axis] as usize,
-            s: product(&shape[axis + 1..]),
-        }
+    /// The layout of a chunk of `shape` differenced along `axis` (already
+    /// normalised), or `None` if the chunk's bytes, at 8 bytes an element,
+    /// would overflow `usize`.
+    pub fn new(shape: &[u64], axis: usize) -> Option<Self> {
+        let product = |dims: &[u64]| {
+            dims.iter()
+                .try_fold(1usize, |n, &d| n.checked_mul(usize::try_from(d).ok()?))
+        };
+        let layout = Self {
+            rows: product(&shape[..axis])?,
+            x: usize::try_from(shape[axis]).ok()?,
+            s: product(&shape[axis + 1..])?,
+        };
+        layout
+            .rows
+            .checked_mul(layout.x)?
+            .checked_mul(layout.s)?
+            .checked_mul(8)?;
+        Some(layout)
     }
 
     /// Number of samples in one row.
@@ -70,69 +81,132 @@ pub fn delta_encode(buffer: &mut [u8], size: usize, layout: RowLayout) {
     }
 }
 
-// Adapted from async-tiff `rev_hpredict_row`, keyed on element size.
+/// An unsigned element the predictors sum and difference.
+trait Element: Copy + Default {
+    const SIZE: usize;
+    fn read(bytes: &[u8]) -> Self;
+    fn write(self, bytes: &mut [u8]);
+    fn add(self, other: Self) -> Self;
+    fn sub(self, other: Self) -> Self;
+}
+
+macro_rules! element {
+    ($t:ty) => {
+        impl Element for $t {
+            const SIZE: usize = std::mem::size_of::<$t>();
+            #[inline(always)]
+            fn read(bytes: &[u8]) -> Self {
+                <$t>::from_ne_bytes(bytes.try_into().unwrap())
+            }
+            #[inline(always)]
+            fn write(self, bytes: &mut [u8]) {
+                bytes.copy_from_slice(&self.to_ne_bytes());
+            }
+            #[inline(always)]
+            fn add(self, other: Self) -> Self {
+                self.wrapping_add(other)
+            }
+            #[inline(always)]
+            fn sub(self, other: Self) -> Self {
+                self.wrapping_sub(other)
+            }
+        }
+    };
+}
+element!(u8);
+element!(u16);
+element!(u32);
+element!(u64);
+
+// Adapted from async-tiff `rev_hpredict_row` / `hpredict_row`. The running
+// value of each interleaved sample stays in `prev` instead of being read
+// back from the row just after it was written, which keeps the loop off
+// store-to-load forwarding latency.
+#[inline(always)]
+fn undiff_fixed<T: Element, const S: usize>(row: &mut [u8]) {
+    let mut prev = [T::default(); S];
+    for pixel in row.chunks_exact_mut(S * T::SIZE) {
+        for (k, bytes) in pixel.chunks_exact_mut(T::SIZE).enumerate() {
+            prev[k] = T::read(bytes).add(prev[k]);
+            prev[k].write(bytes);
+        }
+    }
+}
+
+#[inline(always)]
+fn diff_fixed<T: Element, const S: usize>(row: &mut [u8]) {
+    let mut prev = [T::default(); S];
+    for pixel in row.chunks_exact_mut(S * T::SIZE) {
+        for (k, bytes) in pixel.chunks_exact_mut(T::SIZE).enumerate() {
+            let value = T::read(bytes);
+            value.sub(prev[k]).write(bytes);
+            prev[k] = value;
+        }
+    }
+}
+
+fn undiff_any<T: Element>(row: &mut [u8], s: usize) {
+    let n = T::SIZE;
+    for i in (s * n..row.len()).step_by(n) {
+        let value = T::read(&row[i..i + n]).add(T::read(&row[i - s * n..i - s * n + n]));
+        value.write(&mut row[i..i + n]);
+    }
+}
+
+fn diff_any<T: Element>(row: &mut [u8], s: usize) {
+    let n = T::SIZE;
+    for i in (s * n..row.len()).step_by(n).rev() {
+        let value = T::read(&row[i..i + n]).sub(T::read(&row[i - s * n..i - s * n + n]));
+        value.write(&mut row[i..i + n]);
+    }
+}
+
+/// Undo differencing between elements `s` apart in one row.
+fn undiff<T: Element>(row: &mut [u8], s: usize) {
+    match s {
+        1 => undiff_fixed::<T, 1>(row),
+        2 => undiff_fixed::<T, 2>(row),
+        3 => undiff_fixed::<T, 3>(row),
+        4 => undiff_fixed::<T, 4>(row),
+        5 => undiff_fixed::<T, 5>(row),
+        6 => undiff_fixed::<T, 6>(row),
+        7 => undiff_fixed::<T, 7>(row),
+        8 => undiff_fixed::<T, 8>(row),
+        _ => undiff_any::<T>(row, s),
+    }
+}
+
+/// Difference elements `s` apart in one row.
+fn diff<T: Element>(row: &mut [u8], s: usize) {
+    match s {
+        1 => diff_fixed::<T, 1>(row),
+        2 => diff_fixed::<T, 2>(row),
+        3 => diff_fixed::<T, 3>(row),
+        4 => diff_fixed::<T, 4>(row),
+        5 => diff_fixed::<T, 5>(row),
+        6 => diff_fixed::<T, 6>(row),
+        7 => diff_fixed::<T, 7>(row),
+        8 => diff_fixed::<T, 8>(row),
+        _ => diff_any::<T>(row, s),
+    }
+}
+
 fn rev_hpredict_row(row: &mut [u8], size: usize, samples: usize) {
     match size {
-        1 => {
-            for i in samples..row.len() {
-                row[i] = row[i].wrapping_add(row[i - samples]);
-            }
-        }
-        2 => {
-            for i in (samples * 2..row.len()).step_by(2) {
-                let v = u16::from_ne_bytes(row[i..][..2].try_into().unwrap());
-                let p = u16::from_ne_bytes(row[i - 2 * samples..][..2].try_into().unwrap());
-                row[i..][..2].copy_from_slice(&v.wrapping_add(p).to_ne_bytes());
-            }
-        }
-        4 => {
-            for i in (samples * 4..row.len()).step_by(4) {
-                let v = u32::from_ne_bytes(row[i..][..4].try_into().unwrap());
-                let p = u32::from_ne_bytes(row[i - 4 * samples..][..4].try_into().unwrap());
-                row[i..][..4].copy_from_slice(&v.wrapping_add(p).to_ne_bytes());
-            }
-        }
-        8 => {
-            for i in (samples * 8..row.len()).step_by(8) {
-                let v = u64::from_ne_bytes(row[i..][..8].try_into().unwrap());
-                let p = u64::from_ne_bytes(row[i - 8 * samples..][..8].try_into().unwrap());
-                row[i..][..8].copy_from_slice(&v.wrapping_add(p).to_ne_bytes());
-            }
-        }
+        1 => undiff::<u8>(row, samples),
+        2 => undiff::<u16>(row, samples),
+        4 => undiff::<u32>(row, samples),
+        8 => undiff::<u64>(row, samples),
         _ => unreachable!("element size {size} is rejected when the codec is built"),
     }
 }
 
-// The inverse of `rev_hpredict_row`: walk right to left so each difference
-// uses the original left neighbour.
 fn hpredict_row(row: &mut [u8], size: usize, samples: usize) {
     match size {
-        1 => {
-            for i in (samples..row.len()).rev() {
-                row[i] = row[i].wrapping_sub(row[i - samples]);
-            }
-        }
-        2 => {
-            for i in (samples * 2..row.len()).step_by(2).rev() {
-                let v = u16::from_ne_bytes(row[i..][..2].try_into().unwrap());
-                let p = u16::from_ne_bytes(row[i - 2 * samples..][..2].try_into().unwrap());
-                row[i..][..2].copy_from_slice(&v.wrapping_sub(p).to_ne_bytes());
-            }
-        }
-        4 => {
-            for i in (samples * 4..row.len()).step_by(4).rev() {
-                let v = u32::from_ne_bytes(row[i..][..4].try_into().unwrap());
-                let p = u32::from_ne_bytes(row[i - 4 * samples..][..4].try_into().unwrap());
-                row[i..][..4].copy_from_slice(&v.wrapping_sub(p).to_ne_bytes());
-            }
-        }
-        8 => {
-            for i in (samples * 8..row.len()).step_by(8).rev() {
-                let v = u64::from_ne_bytes(row[i..][..8].try_into().unwrap());
-                let p = u64::from_ne_bytes(row[i - 8 * samples..][..8].try_into().unwrap());
-                row[i..][..8].copy_from_slice(&v.wrapping_sub(p).to_ne_bytes());
-            }
-        }
+        1 => diff::<u8>(row, samples),
+        2 => diff::<u16>(row, samples),
+        4 => diff::<u32>(row, samples),
+        8 => diff::<u64>(row, samples),
         _ => unreachable!("element size {size} is rejected when the codec is built"),
     }
 }
@@ -155,9 +229,7 @@ pub fn floatpred_decode(encoded: &mut [u8], size: usize, layout: RowLayout) -> V
     {
         // Adapted from async-tiff `rev_predict_f16/f32/f64`, merged over the
         // element size.
-        for i in layout.s..input.len() {
-            input[i] = input[i].wrapping_add(input[i - layout.s]);
-        }
+        undiff::<u8>(input, layout.s);
         let plane = input.len() / size;
         for (i, sample) in output.chunks_exact_mut(size).enumerate() {
             for (b, byte) in sample.iter_mut().enumerate() {
@@ -196,9 +268,7 @@ pub fn floatpred_encode(decoded: &[u8], size: usize, layout: RowLayout) -> Vec<u
                 output[b * plane + i] = byte;
             }
         }
-        for i in (layout.s..output.len()).rev() {
-            output[i] = output[i].wrapping_sub(output[i - layout.s]);
-        }
+        diff::<u8>(output, layout.s);
     }
     out
 }
@@ -209,7 +279,7 @@ mod tests {
 
     #[test]
     fn delta_round_trip_interleaved() {
-        let layout = RowLayout::new(&[3, 5, 2], 1);
+        let layout = RowLayout::new(&[3, 5, 2], 1).unwrap();
         for size in [1, 2, 4, 8] {
             let original: Vec<u8> = (0..layout.samples() * size)
                 .map(|i| (i * 37 % 251) as u8)
@@ -225,7 +295,7 @@ mod tests {
     #[test]
     fn delta_restarts_every_row_and_strides_by_sample() {
         // Two rows of three RGB-like pixels of u8.
-        let layout = RowLayout::new(&[2, 3, 2], 1);
+        let layout = RowLayout::new(&[2, 3, 2], 1).unwrap();
         let mut buffer = vec![1, 10, 1, 1, 1, 1, 5, 50, 1, 1, 1, 1];
         delta_decode(&mut buffer, 1, layout);
         assert_eq!(buffer, vec![1, 10, 2, 11, 3, 12, 5, 50, 6, 51, 7, 52]);
@@ -234,7 +304,7 @@ mod tests {
     #[test]
     fn floatpred_round_trip() {
         for (shape, axis) in [(vec![4u64, 7, 3], 1usize), (vec![5, 9], 1), (vec![1, 1], 1)] {
-            let layout = RowLayout::new(&shape, axis);
+            let layout = RowLayout::new(&shape, axis).unwrap();
             for size in [2, 4, 8] {
                 let original: Vec<u8> = (0..layout.samples() * size)
                     .map(|i| (i * 53 % 241) as u8)
@@ -243,5 +313,32 @@ mod tests {
                 assert_eq!(floatpred_decode(&mut encoded, size, layout), original);
             }
         }
+    }
+
+    #[test]
+    fn unrolled_kernels_match_the_general_loop() {
+        for size in [1, 2, 4, 8] {
+            for s in 1..=10 {
+                let row: Vec<u8> = (0..s * size * 7).map(|i| (i * 89 % 253) as u8).collect();
+                let mut fast = row.clone();
+                let mut slow = row.clone();
+                rev_hpredict_row(&mut fast, size, s);
+                match size {
+                    1 => undiff_any::<u8>(&mut slow, s),
+                    2 => undiff_any::<u16>(&mut slow, s),
+                    4 => undiff_any::<u32>(&mut slow, s),
+                    _ => undiff_any::<u64>(&mut slow, s),
+                }
+                assert_eq!(fast, slow, "undiff size {size} s {s}");
+                hpredict_row(&mut fast, size, s);
+                assert_eq!(fast, row, "diff size {size} s {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_shapes_have_no_layout() {
+        assert!(RowLayout::new(&[1 << 32, 1 << 32], 1).is_none());
+        assert!(RowLayout::new(&[u64::MAX], 0).is_none());
     }
 }
